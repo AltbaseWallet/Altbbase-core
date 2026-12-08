@@ -1,0 +1,335 @@
+syntax = "proto3";
+
+package block;
+option go_package = "altbase.io/go-altbase/core/types";
+
+import "common/proto_common.proto";
+
+message ProtoHeader {
+  repeated common.ProtoHash parent_hash = 1;
+  optional common.ProtoHash uncle_hash = 2;
+  optional common.ProtoHash evm_root = 3;
+  optional common.ProtoHash tx_hash = 4;
+  optional common.ProtoHash outbound_etx_hash = 5;
+  optional common.ProtoHash etx_rollup_hash = 6;
+  repeated common.ProtoHash manifest_hash = 7;
+  optional common.ProtoHash receipt_hash = 8;
+  optional bytes difficulty = 9;
+  repeated bytes parent_entropy = 10;
+  repeated bytes parent_delta_entropy = 11;
+  repeated bytes parent_uncled_delta_entropy = 12;
+  optional bytes uncled_entropy = 13;
+  repeated bytes number = 14;
+  optional uint64 gas_limit = 15;
+  optional uint64 gas_used = 16;
+  optional bytes base_fee = 17;
+  optional common.ProtoLocation location = 18;
+  optional bytes extra = 19;
+  optional common.ProtoHash mix_hash = 20;
+  optional uint64 nonce = 21;
+  optional common.ProtoHash utxo_root = 22;
+  optional common.ProtoHash etx_set_root = 23;
+  optional uint64 efficiency_score = 24;
+  optional uint64 threshold_count = 25;
+  optional uint64 expansion_number = 26;
+  optional common.ProtoHash etx_eligible_slices = 27;
+  optional common.ProtoHash prime_terminus_hash = 28;
+  optional common.ProtoHash interlink_root_hash = 29;
+  optional uint64 state_limit = 30;
+  optional uint64 state_used = 31;
+  optional bytes altbase_state_size = 32;
+  optional bytes exchange_rate = 33;
+  optional bytes avg_tx_fees = 35;
+  optional bytes total_fees = 36;
+  optional bytes k_altbase_discount = 37;
+  optional bytes conversion_flow_amount = 38;
+  optional bytes miner_difficulty = 39;
+  optional common.ProtoHash prime_state_root = 40;
+  optional common.ProtoHash region_state_root = 41;
+}
+
+message ProtoTransaction {
+  optional uint64 type = 1;
+  optional bytes to = 2;
+  optional uint64 nonce = 3;
+  optional bytes value = 4;
+  optional uint64 gas = 5;
+  optional bytes data = 6;
+  optional bytes chain_id = 7;
+  optional bytes gas_price = 8;
+  optional ProtoAccessList access_list = 9;
+  optional bytes v = 10;
+  optional bytes r = 11;
+  optional bytes s = 12;
+  optional common.ProtoHash originating_tx_hash = 13;
+  optional uint32 etx_index = 14;
+  optional ProtoTxIns tx_ins = 15;
+  optional ProtoTxOuts tx_outs = 16;
+  optional bytes signature = 17;
+  optional bytes etx_sender = 18;
+  optional common.ProtoHash parent_hash = 19;
+  optional common.ProtoHash mix_hash = 20;
+  optional uint64 work_nonce = 21;
+  optional uint64 etx_type = 22;
+}
+
+message ProtoTransactions { repeated ProtoTransaction transactions = 1; }
+
+message ProtoHeaders { repeated ProtoHeader headers = 1; }
+
+message ProtoManifest { repeated common.ProtoHash manifest = 1; }
+
+message ProtoAccessList { repeated ProtoAccessTuple access_tuples = 1; }
+
+message ProtoAuxPow {
+  optional uint32 chain_id = 1;
+  optional bytes header = 2;  // 120B donor header for KAWPOW (was 80B for pre-KAWPOW)
+  optional bytes signature = 3;  // Signature proving the work
+  repeated bytes merkle_branch = 4;  // Merkle branch for coinbase
+  optional bytes transaction = 5;  // Full coinbase transaction (serialized wire format, contains value in TxOut[0])
+  optional uint64 signature_time = 6;  // Timestamp when signature was created
+  optional bytes auxpow2 = 7; // Dogecoin block hash
+}
+
+message ProtoAuxTemplate {
+  // === Consensus-correspondence (signed; Altbase validators check against AuxPoW) ===
+  optional uint32 chain_id = 1;            // must match ap.Chain (RVN)
+  optional bytes prev_hash = 2;            // 32 bytes - must equal donor_header.hashPrevBlock
+
+  // === Header/DAA knobs for job construction (signed) ===
+  optional uint32 version = 3;             // header.nVersion to use
+  optional uint32 bits = 4;               // header.nBits
+  optional uint32 signature_time = 5;          // time at which the aux template was signed
+  optional uint32 height = 6;              // BIP34 height (needed for scriptSig + KAWPOW epoch hint)
+
+  // CoinbaseOut is the coinbase payout
+  optional bytes coinbase_out = 7;        // full coinbase output script (scriptPubKey)
+
+  // Mode B: LOCKED TX SET (miners get fees; template is larger & updated more often)
+  repeated bytes merkle_branch = 8;       // siblings for coinbase index=0 up to root (little endian 32-byte hashes)
+
+  // === Quorum signatures over CanonicalEncode(template WITHOUT Sigs) ===
+  optional bytes sigs = 9;
+
+  optional bytes aux_pow2 = 10;            // auxiliary proof-of-work data
+}
+
+message ProtoPowShareDiffAndCount {
+  optional bytes difficulty = 1;
+  optional bytes count = 2;
+  optional bytes uncled = 3;
+}
+
+message ProtoWorkObjectHeader {
+  optional common.ProtoHash header_hash = 1;
+  optional common.ProtoHash parent_hash = 2;
+  optional bytes number = 3;
+  optional bytes difficulty = 4;
+  optional common.ProtoHash tx_hash = 5;
+  optional uint64 nonce = 6;
+  optional common.ProtoLocation location = 7;
+  optional common.ProtoHash mix_hash = 8;
+  optional uint64 time = 9;
+  optional bytes prime_terminus_number = 10;
+  optional uint32 lock = 11;
+  optional common.ProtoAddress primary_coinbase = 12;
+  bytes data = 13;
+  optional ProtoAuxPow aux_pow = 14;  // New field for auxiliary proof-of-work
+  optional ProtoPowShareDiffAndCount scrypt_diff_and_count = 15;
+  optional ProtoPowShareDiffAndCount sha_diff_and_count = 16;
+  optional bytes sha_share_target = 17;
+  optional bytes scrypt_share_target = 18;
+  optional bytes kawpow_difficulty = 19;
+}
+
+message ProtoWorkObjectHeaders {
+  repeated ProtoWorkObjectHeader wo_headers = 1;
+}
+
+message ProtoWorkObjectBody {
+  optional ProtoHeader header = 1;
+  optional ProtoTransactions transactions = 2;
+  optional ProtoWorkObjectHeaders uncles = 3;
+  optional ProtoTransactions outbound_etxs = 4;
+  optional ProtoManifest manifest = 5;
+  optional common.ProtoHashes interlink_hashes = 6;
+}
+
+message ProtoWorkObject {
+  optional ProtoWorkObjectHeader wo_header = 1;
+  optional ProtoWorkObjectBody wo_body = 2;
+  optional ProtoTransaction tx = 3;
+}
+
+message ProtoWorkObjects { repeated ProtoWorkObject work_objects = 1; }
+
+message ProtoWorkObjectBlockView {
+    optional ProtoWorkObject work_object = 1;
+}
+
+message ProtoWorkObjectBlocksView {
+  repeated ProtoWorkObjectBlockView work_objects = 1;
+}
+
+message ProtoWorkObjectHeaderView {
+    optional ProtoWorkObject work_object = 1;
+}
+
+message ProtoWorkObjectShareView {
+  optional ProtoWorkObject  work_object = 1;
+}
+
+message ProtoAccessTuple {
+  bytes address = 1;
+  repeated common.ProtoHash storage_key = 2;
+}
+
+message ProtoReceiptForStorage {
+  bytes post_state_or_status = 1;
+  uint64 cumulative_gas_used = 2;
+  ProtoLogsForStorage logs = 3;
+  common.ProtoHash tx_hash = 4;
+  common.ProtoAddress contract_address = 5;
+  uint64 gas_used = 6;
+  ProtoTransactions outbound_etxs = 7;
+}
+
+message ProtoReceiptsForStorage {
+  repeated ProtoReceiptForStorage receipts = 1;
+}
+
+message ProtoLogForStorage {
+  common.ProtoAddress address = 1;
+  repeated common.ProtoHash topics = 2;
+  bytes data = 3;
+}
+
+message ProtoLogsForStorage { repeated ProtoLogForStorage logs = 1; }
+
+message ProtoPendingHeader {
+  optional ProtoWorkObject wo = 1;
+  optional ProtoTermini termini = 2;
+}
+
+message ProtoTermini {
+  repeated common.ProtoHash dom_termini = 1;
+  repeated common.ProtoHash sub_termini = 2;
+}
+
+message ProtoEtxSet { optional bytes etx_hashes = 1; }
+
+message ProtoPendingEtxs {
+  optional ProtoWorkObject header = 1;
+  optional ProtoTransactions outbound_etxs = 2;
+}
+
+message ProtoPendingEtxsRollup {
+  optional ProtoWorkObject header = 1;
+  optional ProtoTransactions etxs_rollup = 2;
+}
+
+message ProtoTxIns { repeated ProtoTxIn tx_ins = 1; }
+
+message ProtoTxOuts { repeated ProtoTxOut tx_outs = 1; }
+
+message ProtoTxIn {
+  optional ProtoOutPoint previous_out_point = 1;
+  optional bytes pub_key = 2;
+}
+
+message ProtoOutPoint {
+  optional common.ProtoHash hash = 1;
+  optional uint32 index = 2;
+}
+
+message ProtoTxOut {
+  optional uint32 denomination = 1;
+  optional bytes address = 2;
+  optional bytes lock = 3;
+}
+
+message ProtoOutPointAndDenomination {
+  optional common.ProtoHash hash = 1;
+  optional uint32 index = 2;
+  optional uint32 denomination = 3;
+  optional bytes lock = 4;
+}
+
+message ProtoAddressOutPoints {
+  repeated ProtoOutPointAndDenomination out_points = 1;
+}
+
+message ProtoSpentUTXO {
+  optional ProtoOutPoint outpoint = 1;
+  optional ProtoTxOut sutxo = 2;
+}
+
+message ProtoSpentUTXOs {
+  repeated ProtoSpentUTXO sutxos = 1;
+}
+message ProtoKeys {
+  repeated bytes keys = 1;
+}
+
+message ProtoKeyValue {
+  bytes key = 1;
+  bytes value = 2;
+}
+message ProtoKeysAndValues {
+  repeated ProtoKeyValue keys_and_values = 1;
+}
+
+message ProtoTrimDepths {
+  map<uint32, uint64> trim_depths = 1;
+}
+
+message ProtoTokenChoiceSet {
+  repeated ProtoTokenChoiceArray token_choice_array = 1;
+}
+
+message ProtoTokenChoiceArray {
+  optional ProtoTokenChoice token_choices = 1;
+}
+
+message ProtoTokenChoice {
+  uint64 altbase = 1;
+  uint64 altbaseCash = 2;
+  bytes diff = 3; // big.Int as bytes
+}
+
+message ProtoBetas {
+  bytes beta0 = 1;
+  bytes beta1 = 2;
+}
+
+message ProtoLockup {
+  bytes value = 1;
+  uint64 unlock_height = 2;
+  common.ProtoAddress address = 3;
+}
+
+message ProtoUnlock {
+  bytes value = 1;
+  common.ProtoAddress address = 2;
+}
+
+message ProtoUnlocks {
+  repeated ProtoUnlock unlocks = 1;
+}
+
+message ProtoLockedBalance {
+  bytes value = 1;
+}
+
+message ProtoLockups {
+  repeated ProtoLockup lockups = 1;
+}
+
+message ProtoSupplyAnalytics {
+  bytes supply_added_altbase = 1;
+  bytes supply_removed_altbase = 2;
+  bytes supply_added_altbaseCash = 3;
+  bytes supply_removed_altbaseCash = 4;
+  bytes total_supply_altbase = 5;
+  bytes total_supply_altbaseCash = 6;
+}

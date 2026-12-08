@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# Check for unwanted log imports
+if git diff --cached --name-only | xargs grep -E 'logrus|"[^"]*log"$'| grep -v "altbase.io/go-altbase/log" ; then
+    echo "ERROR: Detected unwanted logging library usage. Use altbase.io/go-altbase/log instead."
+    exit 1
+fi
+
+exit 0

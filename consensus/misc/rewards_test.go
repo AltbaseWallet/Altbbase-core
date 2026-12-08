@@ -1,0 +1,544 @@
+package misc
+
+import (
+	"math/big"
+	"testing"
+
+	"altbase.io/go-altbase/common"
+	"altbase.io/go-altbase/core/types"
+	"altbase.io/go-altbase/params"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCalculateKAltbase(t *testing.T) {
+
+	// Term1: ParentExchangeRate
+	// Term2: MinerDifficulty
+	// Term3: Best Difficulty
+
+	// Expectation is that if the best difficulty is higher, the kaltbase adjust higher
+	// and if its lower, it adjust lower
+	// Adjustment upwards doesnt seem to have a limit, but adjustment lower does
+	testCases := [][4]int64{
+		{1000, 10000000000000000, 5000, 999},
+		{1000, 10000000000000000, 110000000000000000, 1009},
+		{1000, 10000000000000000, 5000000000000000, 999},
+		{10000000, 10000000000000000, 20000000000000000, 10009630},
+		{1000, 10000000000000000, 1000000000000000000, 1087},
+		{100000000, 100000, 1000000000000000000, 277777777877677772},
+		{10000000000000, 10000000000000000, 10, 9990000000000},
+	}
+
+	for _, test := range testCases {
+		newBeta0 := new(big.Int).Quo(new(big.Int).Mul(big.NewInt(test[2]), common.Big2e64), common.LogBig(big.NewInt(test[2])))
+		// computation
+		kAltbase := CalculateKAltbase(big.NewInt(test[0]), big.NewInt(test[1]), 10, newBeta0)
+		require.Equal(t, test[3], kAltbase.Int64())
+	}
+
+}
+
+func TestCalculateKAltbaseSlowdownAfterKAltbaseChangeBlock(t *testing.T) {
+	// Test the 3x slowdown mechanism for KAltbase increases after KAltbaseChangeBlock
+
+	t.Run("KAltbase increases are 3x slower after KAltbaseChangeBlock", func(t *testing.T) {
+		parentExchangeRate := big.NewInt(1000000)
+		minerDifficulty := big.NewInt(10000000000000000)
+
+		// Create a scenario that would cause KAltbase to increase
+		// Use high best difficulty to trigger increase
+		bestDifficulty := big.NewInt(100000000000000000) // Much higher than miner difficulty
+		newBeta0 := new(big.Int).Quo(new(big.Int).Mul(bestDifficulty, common.Big2e64), common.LogBig(bestDifficulty))
+
+		// Test before KAltbaseChangeBlock
+		beforeBlock := params.KAltbaseChangeBlock - 1
+		kAltbaseBefore := CalculateKAltbase(parentExchangeRate, minerDifficulty, beforeBlock, newBeta0)
+		increaseBefore := new(big.Int).Sub(kAltbaseBefore, parentExchangeRate)
+
+		// Test after KAltbaseChangeBlock
+		afterBlock := params.KAltbaseChangeBlock + 1
+		kAltbaseAfter := CalculateKAltbase(parentExchangeRate, minerDifficulty, afterBlock, newBeta0)
+		increaseAfter := new(big.Int).Sub(kAltbaseAfter, parentExchangeRate)
+
+		// Only proceed if we actually have increases in both cases
+		if increaseBefore.Cmp(common.Big0) <= 0 || increaseAfter.Cmp(common.Big0) <= 0 {
+			t.Skip("Test scenario doesn't produce increases in both cases")
+		}
+
+		// The increase after should be approximately 3x smaller
+		expectedIncreaseAfter := new(big.Int).Div(increaseBefore, big.NewInt(3))
+
+		// Allow for some rounding tolerance (within 10% difference)
+		tolerance := new(big.Int).Div(expectedIncreaseAfter, big.NewInt(10))
+		diff := new(big.Int).Sub(increaseAfter, expectedIncreaseAfter)
+		if diff.Cmp(common.Big0) < 0 {
+			diff = new(big.Int).Neg(diff)
+		}
+
+		require.True(t, diff.Cmp(tolerance) <= 0,
+			"Expected increase after KAltbaseChangeBlock to be ~3x smaller. Before: %v, After: %v, Expected: %v",
+			increaseBefore, increaseAfter, expectedIncreaseAfter)
+
+		t.Logf("Before KAltbaseChangeBlock - KAltbase: %v, Increase: %v", kAltbaseBefore, increaseBefore)
+		t.Logf("After KAltbaseChangeBlock - KAltbase: %v, Increase: %v", kAltbaseAfter, increaseAfter)
+		t.Logf("Slowdown ratio: %v", new(big.Float).Quo(new(big.Float).SetInt(increaseBefore), new(big.Float).SetInt(increaseAfter)))
+	})
+
+	t.Run("KAltbase decreases are NOT affected by slowdown", func(t *testing.T) {
+		parentExchangeRate := big.NewInt(1000000)
+		minerDifficulty := big.NewInt(10000000000000000)
+
+		// Create a scenario that would cause KAltbase to decrease
+		// Use low best difficulty to trigger decrease
+		bestDifficulty := big.NewInt(1000000000000000) // Much lower than miner difficulty
+		newBeta0 := new(big.Int).Quo(new(big.Int).Mul(bestDifficulty, common.Big2e64), common.LogBig(bestDifficulty))
+
+		// Test before KAltbaseChangeBlock
+		beforeBlock := params.KAltbaseChangeBlock - 1
+		kAltbaseBefore := CalculateKAltbase(parentExchangeRate, minerDifficulty, beforeBlock, newBeta0)
+		decreaseBefore := new(big.Int).Sub(parentExchangeRate, kAltbaseBefore)
+
+		// Test after KAltbaseChangeBlock
+		afterBlock := params.KAltbaseChangeBlock + 1
+		kAltbaseAfter := CalculateKAltbase(parentExchangeRate, minerDifficulty, afterBlock, newBeta0)
+		decreaseAfter := new(big.Int).Sub(parentExchangeRate, kAltbaseAfter)
+
+		// The decreases should be the same (no slowdown for decreases)
+		require.Equal(t, decreaseBefore.Int64(), decreaseAfter.Int64(),
+			"KAltbase decreases should not be affected by slowdown mechanism")
+
+		t.Logf("Before KAltbaseChangeBlock - KAltbase: %v, Decrease: %v", kAltbaseBefore, decreaseBefore)
+		t.Logf("After KAltbaseChangeBlock - KAltbase: %v, Decrease: %v", kAltbaseAfter, decreaseAfter)
+	})
+
+	t.Run("Multiple scenarios to verify 3x slowdown magnitude", func(t *testing.T) {
+		testCases := []struct {
+			name               string
+			parentExchangeRate int64
+			minerDifficulty    int64
+			bestDifficulty     int64
+		}{
+			{"Small values", 1000, 10000000000000000, 100000000000000000},
+			{"Medium values", 100000, 50000000000000000, 500000000000000000},
+			{"Large values", 10000000, 100000000000000000, 1000000000000000000},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				parentRate := big.NewInt(tc.parentExchangeRate)
+				minerDiff := big.NewInt(tc.minerDifficulty)
+				bestDiff := big.NewInt(tc.bestDifficulty)
+				newBeta0 := new(big.Int).Quo(new(big.Int).Mul(bestDiff, common.Big2e64), common.LogBig(bestDiff))
+
+				// Before KAltbaseChangeBlock
+				kAltbaseBefore := CalculateKAltbase(parentRate, minerDiff, params.KAltbaseChangeBlock-1, newBeta0)
+				increaseBefore := new(big.Int).Sub(kAltbaseBefore, parentRate)
+
+				// After KAltbaseChangeBlock
+				kAltbaseAfter := CalculateKAltbase(parentRate, minerDiff, params.KAltbaseChangeBlock+1, newBeta0)
+				increaseAfter := new(big.Int).Sub(kAltbaseAfter, parentRate)
+
+				// Only test if there's actually an increase (not a decrease)
+				if increaseBefore.Cmp(common.Big0) > 0 && increaseAfter.Cmp(common.Big0) > 0 {
+					// Calculate the actual slowdown ratio
+					ratio := new(big.Float).Quo(new(big.Float).SetInt(increaseBefore), new(big.Float).SetInt(increaseAfter))
+					ratioFloat, _ := ratio.Float64()
+
+					// For very small values (single digits), the integer division can cause larger deviations
+					tolerance := 1.0 // Very generous tolerance for small values
+					if increaseBefore.Cmp(big.NewInt(10000)) > 0 {
+						tolerance = 0.3 // 30% tolerance for larger values
+					}
+
+					minRatio := 3.0 - tolerance
+					maxRatio := 3.0 + tolerance
+
+					require.True(t, ratioFloat >= minRatio && ratioFloat <= maxRatio,
+						"Slowdown ratio should be approximately 3x, got %.2f (expected %.2f-%.2f)", ratioFloat, minRatio, maxRatio)
+
+					t.Logf("%s - Slowdown ratio: %.2f", tc.name, ratioFloat)
+				}
+			})
+		}
+	})
+
+	t.Run("Edge case: exactly at KAltbaseChangeBlock", func(t *testing.T) {
+		parentExchangeRate := big.NewInt(1000000)
+		minerDifficulty := big.NewInt(10000000000000000)
+		bestDifficulty := big.NewInt(100000000000000000)
+		newBeta0 := new(big.Int).Quo(new(big.Int).Mul(bestDifficulty, common.Big2e64), common.LogBig(bestDifficulty))
+
+		// Test at exact KAltbaseChangeBlock
+		kAltbaseAtChange := CalculateKAltbase(parentExchangeRate, minerDifficulty, params.KAltbaseChangeBlock, newBeta0)
+		increaseAtChange := new(big.Int).Sub(kAltbaseAtChange, parentExchangeRate)
+
+		// Test one block after
+		kAltbaseAfterChange := CalculateKAltbase(parentExchangeRate, minerDifficulty, params.KAltbaseChangeBlock+1, newBeta0)
+		increaseAfterChange := new(big.Int).Sub(kAltbaseAfterChange, parentExchangeRate)
+
+		// At KAltbaseChangeBlock, slowdown should NOT be active yet
+		// After KAltbaseChangeBlock, slowdown SHOULD be active
+		if increaseAtChange.Cmp(common.Big0) > 0 && increaseAfterChange.Cmp(common.Big0) > 0 {
+			require.True(t, increaseAtChange.Cmp(increaseAfterChange) > 0,
+				"Increase should be larger at KAltbaseChangeBlock than after (when slowdown kicks in)")
+		}
+
+		t.Logf("At KAltbaseChangeBlock: increase = %v", increaseAtChange)
+		t.Logf("After KAltbaseChangeBlock: increase = %v", increaseAfterChange)
+	})
+}
+
+func TestKawpowEquivalentDifficulty(t *testing.T) {
+	testCases := []struct {
+		difficulty         *big.Int
+		shaCount           *big.Int
+		scryptCount        *big.Int
+		expectedDifficulty *big.Int
+	}{
+		// If the sha and scrypt shares are zero, the equivalent difficulty doesnt change
+		{big.NewInt(1000000), big.NewInt(0), big.NewInt(0), big.NewInt(1000000)},
+		// If the sha and scrypt shares are over the expected shares, the equivalent should reach a ceil
+		{big.NewInt(1000000), new(big.Int).Mul(big.NewInt(0), common.Big2e32), new(big.Int).Mul(big.NewInt(8), common.Big2e32), big.NewInt(9000000)},
+		{big.NewInt(1000000), new(big.Int).Mul(big.NewInt(8), common.Big2e32), new(big.Int).Mul(big.NewInt(0), common.Big2e32), big.NewInt(9000000)},
+		{big.NewInt(1000000), new(big.Int).Mul(big.NewInt(4), common.Big2e32), new(big.Int).Mul(big.NewInt(4), common.Big2e32), big.NewInt(9000000)},
+		{big.NewInt(1000000), new(big.Int).Mul(big.NewInt(10), common.Big2e32), new(big.Int).Mul(big.NewInt(10), common.Big2e32), big.NewInt(9000000)},
+		// If the sha and scrypt shares are half of the expected shares, the equivalent difficulty should be 1.8x
+		{big.NewInt(1000000), new(big.Int).Mul(big.NewInt(2), common.Big2e32), new(big.Int).Mul(big.NewInt(2), common.Big2e32), big.NewInt(1800000)},
+	}
+
+	shaDiff := big.NewInt(10)
+	scryptDiff := big.NewInt(20)
+
+	for _, tc := range testCases {
+		header := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock-1, 1, tc.difficulty, shaDiff, tc.shaCount, scryptDiff, tc.scryptCount)
+
+		result := KawPowEquivalentDifficulty(header, tc.difficulty)
+		require.Equal(t, tc.expectedDifficulty, result, "Expected %v got %v", tc.expectedDifficulty, result)
+	}
+}
+
+func TestKawpowEquivalentDifficultyForkBoundaryAndFallback(t *testing.T) {
+	difficulty := big.NewInt(9000000000000000)
+	shaCount := new(big.Int).Set(params.TargetShaShares)
+	scryptCount := new(big.Int).Mul(big.NewInt(2), common.Big2e32)
+	shaDiff := calculateShaDiffForEquivalentDifficulty(difficulty, shaCount)
+	scryptDiff := big.NewInt(20)
+
+	preFork := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock-1, params.ShaEquivalentDifficultyForkBlock-1, difficulty, shaDiff, shaCount, scryptDiff, scryptCount)
+	postFork := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock, params.ShaEquivalentDifficultyForkBlock, difficulty, shaDiff, shaCount, scryptDiff, scryptCount)
+
+	require.Equal(t,
+		KawPowEquivalentDifficulty(preFork, difficulty),
+		ForkAwareKawPowEquivalentDifficulty(preFork, difficulty),
+		"pre-fork dispatcher should use legacy equivalent difficulty",
+	)
+	require.Equal(t,
+		ShaAnchoredEquivalentDifficulty(postFork),
+		ForkAwareKawPowEquivalentDifficulty(postFork, difficulty),
+		"post-fork dispatcher should use the SHA-anchored equivalent difficulty",
+	)
+}
+
+func TestShaAnchoredEquivalentDifficultyBootstrapRegression(t *testing.T) {
+	expectedDifficulty := big.NewInt(1234567890000000)
+	shaCount := new(big.Int).Set(params.TargetShaShares)
+	shaDiff := calculateShaDiffForEquivalentDifficulty(expectedDifficulty, shaCount)
+	header := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock, params.ShaEquivalentDifficultyForkBlock, expectedDifficulty, shaDiff, shaCount, big.NewInt(0), common.Big0)
+
+	require.Equal(t, expectedDifficulty, ShaAnchoredEquivalentDifficulty(header))
+	require.Equal(t, expectedDifficulty, ForkAwareKawPowEquivalentDifficulty(header, expectedDifficulty))
+}
+
+func TestShaAnchoredEquivalentDifficultyValues(t *testing.T) {
+	shaCount := new(big.Int).Set(params.TargetShaShares)
+	scryptCount := new(big.Int).Mul(big.NewInt(2), common.Big2e32)
+
+	testCases := []struct {
+		name           string
+		normalizedDiff *big.Int
+		shaCount       *big.Int
+		scryptCount    *big.Int
+	}{
+		{
+			name:           "target SHA shares no scrypt",
+			normalizedDiff: big.NewInt(4500000000000000),
+			shaCount:       shaCount,
+			scryptCount:    common.Big0,
+		},
+		{
+			name:           "target SHA shares with scrypt shares",
+			normalizedDiff: big.NewInt(4500000000000000),
+			shaCount:       shaCount,
+			scryptCount:    scryptCount,
+		},
+		{
+			name:           "below reward floor clamps before share adjustment",
+			normalizedDiff: big.NewInt(1),
+			shaCount:       shaCount,
+			scryptCount:    common.Big0,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			shaDiff := new(big.Int).Mul(tc.normalizedDiff, params.InitialShaDiffMultiple)
+			header := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock, params.ShaEquivalentDifficultyForkBlock, tc.normalizedDiff, shaDiff, tc.shaCount, big.NewInt(0), tc.scryptCount)
+
+			expectedNormalizedDiff := new(big.Int).Set(tc.normalizedDiff)
+			minDiff := new(big.Int).Set(params.MinDifficultyForShaEquivalentDifficulty)
+			if expectedNormalizedDiff.Cmp(minDiff) < 0 {
+				expectedNormalizedDiff = minDiff
+			}
+			expected := KawPowEquivalentDifficulty(header, expectedNormalizedDiff)
+			actual := ShaAnchoredEquivalentDifficulty(header)
+
+			t.Logf("normalized SHA difficulty %v produced equivalent difficulty %v", expectedNormalizedDiff, actual)
+			require.Equal(t, expected, actual)
+		})
+	}
+}
+
+func TestForkAwareKawPowEquivalentDifficultyWeakShaDoesNotPanic(t *testing.T) {
+	difficulty := big.NewInt(9000000000000000)
+	shaDiff := calculateShaDiffForEquivalentDifficulty(difficulty, params.TargetShaShares)
+	scryptCount := new(big.Int).Mul(big.NewInt(2), common.Big2e32)
+
+	testCases := []struct {
+		name     string
+		shaCount *big.Int
+	}{
+		{
+			name:     "zero SHA shares",
+			shaCount: common.Big0,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			header := newRewardTestHeader(params.ShaEquivalentDifficultyForkBlock, params.ShaEquivalentDifficultyForkBlock, difficulty, shaDiff, tc.shaCount, big.NewInt(0), scryptCount)
+
+			require.NotPanics(t, func() {
+				require.Equal(t, ShaAnchoredEquivalentDifficulty(header), ForkAwareKawPowEquivalentDifficulty(header, difficulty))
+			})
+		})
+	}
+}
+
+func TestRewardPathUsesShaAnchoredEquivalentDifficulty(t *testing.T) {
+	blockNumber := params.ShaEquivalentDifficultyForkBlock
+	headerDifficulty := big.NewInt(8000000000000000)
+	shaCount := new(big.Int).Set(params.TargetShaShares)
+	expectedEquivalent := big.NewInt(4500000000000000)
+	shaDiff := calculateShaDiffForEquivalentDifficulty(expectedEquivalent, shaCount)
+	exchangeRate := big.NewInt(221077819000000000)
+
+	block := types.EmptyWorkObject(common.ZONE_CTX)
+	header := block.WorkObjectHeader()
+	header.SetPrimeTerminusNumber(new(big.Int).SetUint64(blockNumber))
+	header.SetNumber(new(big.Int).SetUint64(blockNumber))
+	header.SetDifficulty(headerDifficulty)
+	header.SetShaDiffAndCount(types.NewPowShareDiffAndCount(shaDiff, shaCount, common.Big0))
+	header.SetScryptDiffAndCount(types.NewPowShareDiffAndCount(big.NewInt(1), common.Big0, common.Big0))
+
+	logDiff := common.LogBig(expectedEquivalent)
+	logDiff = new(big.Int).Sub(logDiff, common.LogBig(new(big.Int).SetUint64(params.KAltbaseDifficultyDivisor)))
+	expectedAltbaseReward := new(big.Int).Quo(new(big.Int).Mul(exchangeRate, logDiff), common.Big2e64)
+	if expectedAltbaseReward.Cmp(common.Big0) == 0 {
+		expectedAltbaseReward = big.NewInt(1)
+	}
+
+	expectedAltbaseCashReward := new(big.Int).Quo(expectedEquivalent, params.OneOverKAltbaseCash(header.NumberU64()))
+	if expectedAltbaseCashReward.Cmp(common.Big0) == 0 {
+		expectedAltbaseCashReward = big.NewInt(1)
+	}
+
+	require.Equal(t, expectedEquivalent, ForkAwareKawPowEquivalentDifficulty(header, headerDifficulty))
+	require.Equal(t, expectedAltbaseReward, CalculateAltbaseReward(header, headerDifficulty, exchangeRate))
+	require.Equal(t, expectedAltbaseCashReward, CalculateAltbaseCashReward(header, headerDifficulty))
+
+	altbaseCashAmt := big.NewInt(7)
+	altbaseAmt := big.NewInt(13)
+	expectedAltbaseCashToAltbase := new(big.Int).Quo(new(big.Int).Mul(expectedAltbaseReward, altbaseCashAmt), expectedAltbaseCashReward)
+	expectedAltbaseToAltbaseCash := new(big.Int).Quo(new(big.Int).Mul(expectedAltbaseCashReward, altbaseAmt), expectedAltbaseReward)
+
+	require.Equal(t, expectedAltbaseCashToAltbase, AltbaseCashToAltbase(block, exchangeRate, headerDifficulty, altbaseCashAmt))
+	require.Equal(t, expectedAltbaseToAltbaseCash, AltbaseToAltbaseCash(block, exchangeRate, headerDifficulty, altbaseAmt))
+}
+
+func TestAltbaseMiningRewardsKeepFeeAndConversionRules(t *testing.T) {
+	config := &params.ChainConfig{ChainID: big.NewInt(params.AltbaseChainID)}
+	exchangeRate := big.NewInt(221077819000000000)
+	divisor := big.NewInt(int64(params.ExpectedWorksharesPerBlock + 1))
+	for _, height := range []uint64{1, params.KawPowForkBlock - 1, params.ConversionLockChangeForkBlock - 1, params.ConversionLockChangeForkBlock} {
+		block := newPostForkRewardTestBlock(height)
+		block.Header().SetAvgTxFees(big.NewInt(101))
+		block.Header().SetTotalFees(big.NewInt(200))
+		difficulty := block.Difficulty()
+		altbaseBase := CalculateAltbaseReward(block.WorkObjectHeader(), difficulty, exchangeRate)
+		originalPool := CalculateAltbaseRewardPool(block, exchangeRate, difficulty)
+		fees := new(big.Int).Sub(originalPool, altbaseBase)
+		expectedAltbase := new(big.Int).Mul(altbaseBase, big.NewInt(95))
+		expectedAltbase.Quo(expectedAltbase, big.NewInt(100))
+		expectedPool := new(big.Int).Add(expectedAltbase, fees)
+		conversionBefore := CalculateAltbaseConversionReward(block, exchangeRate, difficulty)
+		require.Equal(t, expectedPool, CalculateMiningAltbaseRewardPool(config, block, exchangeRate, difficulty))
+		require.Equal(t, new(big.Int).Div(expectedPool, divisor), CalculateMiningWorkShareRewardBase(config, block, exchangeRate, false))
+		if height < params.ConversionLockChangeForkBlock {
+			require.Equal(t, new(big.Int).Div(expectedPool, divisor), CalculateMiningWorkShareRewardBase(config, block, exchangeRate, true))
+		} else {
+			altbaseCashBase := CalculateAltbaseCashReward(block.WorkObjectHeader(), difficulty)
+			expectedAltbaseCash := new(big.Int).Mul(altbaseCashBase, big.NewInt(95))
+			expectedAltbaseCash.Quo(expectedAltbaseCash, big.NewInt(100))
+			expectedAltbaseCash.Div(expectedAltbaseCash, divisor)
+			require.Equal(t, expectedAltbaseCash, CalculateMiningWorkShareRewardBase(config, block, exchangeRate, true))
+		}
+		require.Equal(t, conversionBefore, CalculateAltbaseConversionReward(block, exchangeRate, difficulty))
+		require.Equal(t, originalPool, CalculateMiningAltbaseRewardPool(params.ProgpowColosseumChainConfig, block, exchangeRate, difficulty))
+	}
+}
+
+func TestPostForkWorkShareRewardBases(t *testing.T) {
+	block := newPostForkRewardTestBlock(params.ConversionLockChangeForkBlock)
+	exchangeRate := big.NewInt(221077819000000000)
+	block.Header().SetAvgTxFees(big.NewInt(101))
+	block.Header().SetTotalFees(big.NewInt(200))
+
+	divisor := big.NewInt(int64(params.ExpectedWorksharesPerBlock + 1))
+	expectedAltbasePool := new(big.Int).Add(
+		CalculateAltbaseReward(block.WorkObjectHeader(), block.Difficulty(), exchangeRate),
+		big.NewInt(202),
+	)
+	expectedAltbaseShare := new(big.Int).Div(expectedAltbasePool, divisor)
+	expectedAltbaseCashShare := new(big.Int).Div(
+		CalculateAltbaseCashReward(block.WorkObjectHeader(), block.Difficulty()),
+		divisor,
+	)
+
+	require.Equal(t, expectedAltbasePool, CalculateAltbaseRewardWithFees(block, exchangeRate, block.Difficulty()))
+	require.Equal(t, expectedAltbaseShare, CalculateWorkShareRewardBase(block, exchangeRate, false))
+	require.Equal(t, expectedAltbaseCashShare, CalculateWorkShareRewardBase(block, exchangeRate, true))
+
+	// AltbaseCash rewards are proportional to hash and independent of the Altbase fee pool.
+	block.Header().SetAvgTxFees(big.NewInt(1000000))
+	block.Header().SetTotalFees(big.NewInt(2000000))
+	require.Equal(t, expectedAltbaseCashShare, CalculateWorkShareRewardBase(block, exchangeRate, true))
+	require.NotEqual(t, expectedAltbaseShare, CalculateWorkShareRewardBase(block, exchangeRate, false))
+}
+
+func TestAltbaseRewardPoolPreservesPreForkFees(t *testing.T) {
+	block := newPostForkRewardTestBlock(params.ConversionLockChangeForkBlock - 1)
+	exchangeRate := big.NewInt(221077819000000000)
+	block.Header().SetAvgTxFees(big.NewInt(101))
+	block.Header().SetTotalFees(big.NewInt(200))
+
+	expected := CalculateAltbaseReward(block.WorkObjectHeader(), block.Difficulty(), exchangeRate)
+	expected.Add(expected, big.NewInt(201))
+	require.Equal(t, expected, CalculateAltbaseRewardPool(block, exchangeRate, block.Difficulty()))
+}
+
+func TestConversionRewardAddsFeesOnlyAfterFork(t *testing.T) {
+	exchangeRate := big.NewInt(221077819000000000)
+	fees := big.NewInt(202)
+
+	testBlock := func(primeHeight uint64) *types.WorkObject {
+		block := newPostForkRewardTestBlock(primeHeight)
+		block.Header().SetAvgTxFees(big.NewInt(101))
+		block.Header().SetTotalFees(big.NewInt(200))
+		return block
+	}
+
+	preFork := testBlock(params.ConversionLockChangeForkBlock - 1)
+	preForkBase := CalculateAltbaseReward(preFork.WorkObjectHeader(), preFork.Difficulty(), exchangeRate)
+	require.Equal(t, preForkBase, CalculateAltbaseConversionReward(preFork, exchangeRate, preFork.Difficulty()))
+
+	postFork := testBlock(params.ConversionLockChangeForkBlock)
+	postForkBase := CalculateAltbaseReward(postFork.WorkObjectHeader(), postFork.Difficulty(), exchangeRate)
+	postForkWithFees := new(big.Int).Add(new(big.Int).Set(postForkBase), fees)
+	require.Equal(t, postForkWithFees, CalculateAltbaseConversionReward(postFork, exchangeRate, postFork.Difficulty()))
+
+	// The canonical helpers use the corrected conversion basis in both
+	// directions.
+	altbaseCashReward := CalculateAltbaseCashReward(postFork.WorkObjectHeader(), postFork.Difficulty())
+	require.Equal(t, postForkWithFees, AltbaseCashToAltbase(postFork, exchangeRate, postFork.Difficulty(), altbaseCashReward))
+	require.Equal(t, altbaseCashReward, AltbaseToAltbaseCash(postFork, exchangeRate, postFork.Difficulty(), postForkWithFees))
+}
+
+func TestCapFeeFeedbackSignal(t *testing.T) {
+	originalCap := params.FeeFeedbackMaxRewardMultipleBasisPoints
+	params.FeeFeedbackMaxRewardMultipleBasisPoints = 40000
+	defer func() { params.FeeFeedbackMaxRewardMultipleBasisPoints = originalCap }()
+
+	feeFreeReward := big.NewInt(100)
+	expectedCap := big.NewInt(400)
+
+	require.Equal(t, expectedCap, CapFeeFeedbackSignal(feeFreeReward, big.NewInt(2_000)))
+	require.Equal(t, common.Big1, CapFeeFeedbackSignal(feeFreeReward, common.Big1))
+}
+
+func TestFeeFeedbackCapBoundsSustainedFeesAtFourTimesReward(t *testing.T) {
+	originalCap := params.FeeFeedbackMaxRewardMultipleBasisPoints
+	params.FeeFeedbackMaxRewardMultipleBasisPoints = 40000
+	defer func() { params.FeeFeedbackMaxRewardMultipleBasisPoints = originalCap }()
+
+	exchangeRate := big.NewInt(221077819000000000)
+	block := newPostForkRewardTestBlock(params.ConversionLockChangeForkBlock)
+	feeFreeReward := CalculateAltbaseReward(block.WorkObjectHeader(), block.Difficulty(), exchangeRate)
+	extremeFees := new(big.Int).Mul(new(big.Int).Set(feeFreeReward), big.NewInt(20))
+	maximumPricingReward := new(big.Int).Mul(new(big.Int).Set(feeFreeReward), big.NewInt(5))
+	averageFees := new(big.Int)
+
+	for range 1000 {
+		block.Header().SetAvgTxFees(averageFees)
+		cappedFees := CapFeeFeedbackSignal(feeFreeReward, extremeFees)
+		expectedCap := new(big.Int).Mul(new(big.Int).Set(feeFreeReward), big.NewInt(4))
+
+		require.Equal(t, expectedCap, cappedFees)
+
+		// A[n+1] = (99*A[n] + cappedFees/2) / 100.
+		halfCappedFees := new(big.Int).Div(cappedFees, common.Big2)
+		averageFees = new(big.Int).Div(
+			new(big.Int).Add(new(big.Int).Mul(averageFees, big.NewInt(99)), halfCappedFees),
+			big.NewInt(100),
+		)
+	}
+
+	block.Header().SetAvgTxFees(averageFees)
+	finalPricingReward := CalculateAltbaseConversionReward(block, exchangeRate, block.Difficulty())
+	require.LessOrEqual(t, finalPricingReward.Cmp(maximumPricingReward), 0)
+	distanceFromBound := new(big.Int).Sub(maximumPricingReward, finalPricingReward)
+	require.Less(t, distanceFromBound.Cmp(new(big.Int).Div(maximumPricingReward, big.NewInt(1000))), 0)
+}
+
+func newPostForkRewardTestBlock(primeHeight uint64) *types.WorkObject {
+	headerDifficulty := big.NewInt(8000000000000000)
+	shaCount := new(big.Int).Set(params.TargetShaShares)
+	shaDiff := calculateShaDiffForEquivalentDifficulty(big.NewInt(4500000000000000), shaCount)
+
+	block := types.EmptyWorkObject(common.ZONE_CTX)
+	header := block.WorkObjectHeader()
+	header.SetPrimeTerminusNumber(new(big.Int).SetUint64(primeHeight))
+	header.SetNumber(new(big.Int).SetUint64(primeHeight))
+	header.SetDifficulty(headerDifficulty)
+	header.SetShaDiffAndCount(types.NewPowShareDiffAndCount(shaDiff, shaCount, common.Big0))
+	header.SetScryptDiffAndCount(types.NewPowShareDiffAndCount(big.NewInt(1), common.Big0, common.Big0))
+	return block
+}
+
+func newRewardTestHeader(primeTerminus, blockNumber uint64, difficulty, shaDiff, shaCount, scryptDiff, scryptCount *big.Int) *types.WorkObjectHeader {
+	workObject := types.EmptyWorkObject(common.ZONE_CTX)
+	header := workObject.WorkObjectHeader()
+	header.SetPrimeTerminusNumber(new(big.Int).SetUint64(primeTerminus))
+	header.SetNumber(new(big.Int).SetUint64(blockNumber))
+	header.SetDifficulty(new(big.Int).Set(difficulty))
+	header.SetShaDiffAndCount(types.NewPowShareDiffAndCount(shaDiff, shaCount, common.Big0))
+	header.SetScryptDiffAndCount(types.NewPowShareDiffAndCount(scryptDiff, scryptCount, common.Big0))
+	return header
+}
+
+func calculateShaDiffForEquivalentDifficulty(equivalentDifficulty, shaCount *big.Int) *big.Int {
+	expectedTotalShares := new(big.Int).Mul(big.NewInt(int64(params.ExpectedWorksharesPerBlock+1)), common.Big2e32)
+	denominator := new(big.Int).Sub(expectedTotalShares, shaCount)
+	normalizedDifficulty := new(big.Int).Div(new(big.Int).Mul(equivalentDifficulty, denominator), expectedTotalShares)
+
+	return new(big.Int).Mul(normalizedDifficulty, params.InitialShaDiffMultiple)
+}

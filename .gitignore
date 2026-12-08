@@ -1,0 +1,16 @@
+build/bin/
+nodelogs/
+traces/
+/data/
+*config.toml
+*/private.key
+.vscode/
+.idea*
+*.env
+*.sh
+**/testdata/
+*.cov
+chain-visualizer/node_modules*
+
+# Binary executables
+/go-altbase

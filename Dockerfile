@@ -1,0 +1,59 @@
+# First stage: build the Go binary
+FROM golang:1.23-alpine AS builder
+
+# Build-time argument for network (colosseum, garden, orchard, lighthouse, local)
+ARG NETWORK=colosseum
+
+# Install make and other build dependencies
+RUN apk --no-cache add make gcc musl-dev
+# Set the Current Working Directory inside the container
+WORKDIR /app
+
+# Copy go mod and sum files
+COPY go.mod go.sum ./
+
+# Download all dependencies
+RUN go mod download
+
+# Copy the source code
+COPY . .
+
+# Build the Go app using the Makefile
+RUN make go-altbase
+
+# Second stage: create a smaller runtime image
+FROM alpine:latest
+
+# Install any dependencies required to run the application
+RUN apk update && apk add --no-cache \
+    coreutils \
+    findutils \
+    procps \
+    util-linux \
+    curl \
+    ca-certificates
+
+# Set the Current Working Directory inside the container
+WORKDIR /root/
+
+# Copy the binary from the builder stage
+COPY --from=builder /app/build/bin/go-altbase ./build/bin/go-altbase
+COPY --from=builder /app/VERSION ./VERSION
+COPY --from=builder /app/params/genesis_alloc.json ./params/genesis_alloc.json
+COPY --from=builder /app/params/forfeiture_addresses.json ./params/forfeiture_addresses.json
+COPY --from=builder /app/params/founder_forfeiture_addresses.json ./params/founder_forfeiture_addresses.json
+
+
+# Ensure the binary has execute permissions
+RUN chmod +x ./build/bin/go-altbase
+
+# Configurable environment (colosseum, garden, orchard, lighthouse, local)
+ENV ALTBASE_ENVIRONMENT=colosseum
+ENV ALTBASE_LOG_LEVEL=info
+
+# Expose the necessary ports
+EXPOSE 4002/tcp 4002/udp 8001 8002 8200 9001 9002 9200
+
+# Command to run the executable
+ENTRYPOINT ["./build/bin/go-altbase"]
+CMD ["start"]
