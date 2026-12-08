@@ -569,7 +569,10 @@ func (p *P2PNode) GetWorkObjectsFrom(hash common.Hash, location common.Location,
 		nextNumber := block.NumberU64(location.Context()) + uint64(i)
 		next := p.consensus.LookupBlockByNumber(big.NewInt(int64(nextNumber)), location)
 		if next == nil {
-			return nil
+			if nextNumber <= p.GetHeight(location) {
+				return nil
+			}
+			break
 		}
 		// The parent hash has to be continuous
 		if next.ParentHash(location.Context()) != response[i-1].Hash() {

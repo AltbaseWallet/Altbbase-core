@@ -80,6 +80,20 @@ func TestValidatePrimeSyncBlocksAcceptsValidBatch(t *testing.T) {
 	}
 }
 
+func TestValidatePrimeSyncBlocksAcceptsCanonicalTail(t *testing.T) {
+	difficulty := big.NewInt(1_000_000)
+	chain := newPrimeSyncTestChain(difficulty)
+	first := newPrimeSyncTestBlock(100, chain.current.Hash(), difficulty)
+	second := newPrimeSyncTestBlock(101, first.Hash(), difficulty)
+	batch := []*types.WorkObjectBlockView{first.ConvertToBlockView(), second.ConvertToBlockView()}
+	if err := validatePrimeSyncBlocks(chain, big.NewInt(100), batch); err != nil {
+		t.Fatal(err)
+	}
+	if chain.calcOrderCalls != len(batch) {
+		t.Fatalf("checked %d seals, want %d", chain.calcOrderCalls, len(batch))
+	}
+}
+
 // H2: a peer could answer a prime sync request with cheap blocks that have a
 // trivial difficulty. They must be rejected before the PoW check and before
 // anything is written.
@@ -114,7 +128,9 @@ func TestValidatePrimeSyncBlocksRejectsBadBatches(t *testing.T) {
 		batch   []*types.WorkObjectBlockView
 		wantErr string
 	}{
-		{"short batch", newPrimeSyncTestChain(difficulty), 100, newPrimeSyncTestBatch(100, difficulty)[:3], "prime blocks"},
+		{"empty batch", newPrimeSyncTestChain(difficulty), 100, nil, "prime blocks"},
+		{"oversized batch", newPrimeSyncTestChain(difficulty), 100, append(newPrimeSyncTestBatch(100, difficulty), nil), "prime blocks"},
+		{"unlinked short batch", newPrimeSyncTestChain(difficulty), 100, newPrimeSyncTestBatch(100, difficulty)[:3], "does not extend the current head"},
 		{"wrong numbers", newPrimeSyncTestChain(difficulty), 100, newPrimeSyncTestBatch(500, difficulty), "has number"},
 		{"broken chain", newPrimeSyncTestChain(difficulty), 100, brokenChain, "non continous"},
 		{"nil block", newPrimeSyncTestChain(difficulty), 100, nilBlock, "incomplete"},
@@ -134,12 +150,17 @@ type primeSyncValidationBackend struct {
 	responses []interface{}
 	requested *big.Int
 	rejected  int
+	single    bool
 }
 
 func (b *primeSyncValidationBackend) RequestValidated(_ common.Location, requestData interface{}, responseDataType interface{}, validate func(interface{}) error) chan interface{} {
 	b.requested = new(big.Int).Set(requestData.(*big.Int))
-	if _, ok := responseDataType.([]*types.WorkObjectBlockView); !ok {
-		panic("prime sync requested the wrong response type")
+	if b.single {
+		if _, ok := responseDataType.(*types.WorkObjectBlockView); !ok {
+			panic("prime sync requested the wrong single response type")
+		}
+	} else if _, ok := responseDataType.([]*types.WorkObjectBlockView); !ok {
+		panic("prime sync requested the wrong batch response type")
 	}
 	result := make(chan interface{}, 1)
 	for _, response := range b.responses {
@@ -152,6 +173,21 @@ func (b *primeSyncValidationBackend) RequestValidated(_ common.Location, request
 	}
 	close(result)
 	return result
+}
+
+func TestPrimeSyncRequestsCanonicalTipBlockFromLegacyPeer(t *testing.T) {
+	difficulty := big.NewInt(1_000_000)
+	chain := newPrimeSyncTestChain(difficulty)
+	number := big.NewInt(100)
+	bad := newPrimeSyncTestBlock(100, common.Hash{1}, difficulty).ConvertToBlockView()
+	good := newPrimeSyncTestBlock(100, chain.current.Hash(), difficulty).ConvertToBlockView()
+	legacyPeer := &primeSyncValidationBackend{responses: []interface{}{bad, good}, single: true}
+	if got := <-requestPrimeSyncTailBlock(legacyPeer, chain, common.Location{}, number); got != good {
+		t.Fatal("only a block linked to the local canonical tip should be selected")
+	}
+	if legacyPeer.rejected != 1 || chain.calcOrderCalls != 1 {
+		t.Fatalf("rejected %d blocks and checked %d seals", legacyPeer.rejected, chain.calcOrderCalls)
+	}
 }
 
 func TestPrimeSyncValidatesResponsesBeforeSelectingPeer(t *testing.T) {

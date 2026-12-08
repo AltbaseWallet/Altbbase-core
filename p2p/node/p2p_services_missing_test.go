@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"testing"
 
+	"altbase.io/go-altbase/altbase"
 	"altbase.io/go-altbase/common"
 	"altbase.io/go-altbase/core/types"
 	"altbase.io/go-altbase/p2p/node/peerManager"
@@ -16,6 +17,45 @@ import (
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
 )
+
+type primeTailConsensus struct {
+	altbase.ConsensusAPI
+	blocks map[uint64]*types.WorkObject
+	head   uint64
+}
+
+func (c primeTailConsensus) GetHeight(common.Location) uint64 { return c.head }
+
+func (c primeTailConsensus) LookupBlock(hash common.Hash, _ common.Location) *types.WorkObject {
+	for _, block := range c.blocks {
+		if block.Hash() == hash {
+			return block
+		}
+	}
+	return nil
+}
+
+func (c primeTailConsensus) LookupBlockByNumber(number *big.Int, _ common.Location) *types.WorkObject {
+	return c.blocks[number.Uint64()]
+}
+
+func TestPrimeBatchReturnsOnlyCanonicalTail(t *testing.T) {
+	first := types.EmptyWorkObject(common.PRIME_CTX)
+	first.Header().SetNumber(big.NewInt(100), common.PRIME_CTX)
+	first.WorkObjectHeader().SetHeaderHash(first.Header().Hash())
+	second := types.EmptyWorkObject(common.PRIME_CTX)
+	second.Header().SetNumber(big.NewInt(101), common.PRIME_CTX)
+	second.Header().SetParentHash(first.Hash(), common.PRIME_CTX)
+	second.WorkObjectHeader().SetHeaderHash(second.Header().Hash())
+	chain := primeTailConsensus{head: 101, blocks: map[uint64]*types.WorkObject{100: first, 101: second}}
+	node := &P2PNode{consensus: &chain}
+	batch := node.GetWorkObjectsFrom(first.Hash(), common.Location{}, 10)
+	require.Len(t, batch, 2)
+	require.Equal(t, second.Hash(), batch[1].Hash())
+
+	chain.head = 102
+	require.Nil(t, node.GetWorkObjectsFrom(first.Hash(), common.Location{}, 10))
+}
 
 type missingResponsePeerManager struct {
 	peerManager.PeerManager

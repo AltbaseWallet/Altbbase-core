@@ -278,12 +278,17 @@ func applyPrimeBlock(store primeBlockStore, block *types.WorkObject) (alreadyCan
 func (h *handler) GetNextPrimeBlock(number *big.Int) error {
 	// Ask peers for the batch that starts after number.
 	firstNumber := new(big.Int).Add(number, big.NewInt(1))
-	resultCh := requestPrimeSyncBlocks(h.p2pBackend, h.core, h.nodeLocation, firstNumber)
-	blocks := <-resultCh
-	if blocks != nil {
-		// The peer returned a validated slice of blocks from the requested number.
-		workObjects := blocks.([]*types.WorkObjectBlockView)
-
+	var workObjects []*types.WorkObjectBlockView
+	if blocks := <-requestPrimeSyncBlocks(h.p2pBackend, h.core, h.nodeLocation, firstNumber); blocks != nil {
+		workObjects = blocks.([]*types.WorkObjectBlockView)
+	} else if h.core.CurrentHeader().Number(common.PRIME_CTX).Cmp(number) == 0 {
+		// Older peers only serve complete batches. Request just the next block
+		// at the chain tip and validate it as a directly linked partial batch.
+		if block := <-requestPrimeSyncTailBlock(h.p2pBackend, h.core, h.nodeLocation, firstNumber); block != nil {
+			workObjects = []*types.WorkObjectBlockView{block.(*types.WorkObjectBlockView)}
+		}
+	}
+	if len(workObjects) > 0 {
 		// Write validated blocks to the database and append queue.
 		for _, wo := range workObjects {
 			block := wo.WorkObject
@@ -326,6 +331,16 @@ func requestPrimeSyncBlocks(backend NetworkingAPI, chain primeSyncChain, locatio
 	})
 }
 
+func requestPrimeSyncTailBlock(backend NetworkingAPI, chain primeSyncChain, location common.Location, number *big.Int) chan interface{} {
+	return backend.RequestValidated(location, number, &types.WorkObjectBlockView{}, func(response interface{}) error {
+		block, ok := response.(*types.WorkObjectBlockView)
+		if !ok {
+			return fmt.Errorf("prime sync tail response has type %T", response)
+		}
+		return validatePrimeSyncBlocks(chain, number, []*types.WorkObjectBlockView{block})
+	})
+}
+
 // primeSyncChain is the part of the core that validatePrimeSyncBlocks uses.
 type primeSyncChain interface {
 	CurrentHeader() *types.WorkObject
@@ -337,8 +352,8 @@ type primeSyncChain interface {
 // request by number, before they are written to the database. The checks run
 // from the cheapest to the most expensive.
 func validatePrimeSyncBlocks(chain primeSyncChain, firstNumber *big.Int, workObjects []*types.WorkObjectBlockView) error {
-	if len(workObjects) != protocol.C_NumPrimeBlocksToDownload {
-		return fmt.Errorf("got %d prime blocks, want %d", len(workObjects), protocol.C_NumPrimeBlocksToDownload)
+	if len(workObjects) == 0 || len(workObjects) > protocol.C_NumPrimeBlocksToDownload {
+		return fmt.Errorf("got %d prime blocks, want between 1 and %d", len(workObjects), protocol.C_NumPrimeBlocksToDownload)
 	}
 	currentHeader := chain.CurrentHeader()
 	if currentHeader == nil || currentHeader.Difficulty() == nil {
@@ -356,6 +371,14 @@ func validatePrimeSyncBlocks(chain primeSyncChain, firstNumber *big.Int, workObj
 		wantNumber := new(big.Int).Add(firstNumber, big.NewInt(int64(i)))
 		if workObject.Number(common.PRIME_CTX).Cmp(wantNumber) != 0 {
 			return fmt.Errorf("prime block %d has number %v, want %v", i, workObject.Number(common.PRIME_CTX), wantNumber)
+		}
+		if i == 0 && len(workObjects) < protocol.C_NumPrimeBlocksToDownload {
+			// A partial batch can finish a direct sync to a peer's tip.
+			// Require it to extend the current canonical head.
+			nextNumber := new(big.Int).Add(currentHeader.Number(common.PRIME_CTX), big.NewInt(1))
+			if firstNumber.Cmp(nextNumber) != 0 || workObject.ParentHash(common.PRIME_CTX) != currentHeader.Hash() {
+				return errors.New("short prime batch does not extend the current head")
+			}
 		}
 		// Check that all the prime blocks form a continous chain of blocks
 		if parent != nil && workObject.ParentHash(common.PRIME_CTX) != parent.Hash() {
