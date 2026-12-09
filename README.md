@@ -21,7 +21,7 @@ Check the current chain ID, genesis, and node height through the [public network
 
 ## Downloads
 
-The [v0.0.1 release](https://github.com/AltbaseWallet/Altbbase-core/releases/tag/v0.0.1) includes the Linux x86-64 node (glibc 2.34 or later) and Altbase Wallet 0.1.16 for Windows, Linux, and macOS. Check each download against the release's SHA-256 manifest.
+The [latest release](https://github.com/AltbaseWallet/Altbbase-core/releases/latest) includes the Linux x86-64 node and Altbase Wallet for Windows, Linux, and macOS. Check each download against the release's SHA-256 manifest.
 
 ## Build and run
 

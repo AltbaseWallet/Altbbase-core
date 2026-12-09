@@ -4,7 +4,7 @@ Build go-altbase, start a mainnet node, and check synchronization.
 
 ## Build go-altbase
 
-You need the `go-altbase` v0.0.1 source, Go 1.24 or newer, and a C compiler for CGO. Run these commands from the Altbase source root.
+You need the Altbase Core source, Go 1.24 or newer, and a C compiler for CGO. If you use the prebuilt archive, extract it and run `go-altbase` from the directory containing `VERSION`. Run these commands from the Altbase source root.
 
 ```sh
 mkdir -p build/bin
